@@ -305,6 +305,9 @@ FOUNDATION_EXPORT NSString* const IJSVGAttributePathLength;
     NSURL* _fileURL;
 }
 
+// Reads root sizing without constructing the child graphics tree.
+@property (nonatomic, readonly, nullable) IJSVGUnitSize* intrinsicSize;
+
 + (BOOL)isDataSVG:(NSData*)data;
 
 - (nullable instancetype)initWithSVGString:(NSString*)string fileURL:(NSURL* _Nullable)fileURL error:(NSError* _Nullable* _Nullable)error;

@@ -1174,7 +1174,22 @@ static void IJSVGResolvedAttributeValuesDestroy(IJSVGResolvedAttributeValues* va
     return _rootNode;
 }
 
+// Reads dimensions with the same root attribute and CSS resolution as rendering.
+- (IJSVGUnitSize*)intrinsicSize
+{
+    _rootSize = IJSVG_SIZE_DEFAULT_CLIENT;
+    [self beginWithSetup:nil recursive:NO];
+    return _rootNode.intrinsicSize.copy;
+}
+
+// Builds the complete graphics tree for rendering callers.
 - (void)beginWithSetup:(dispatch_block_t __nullable)setup
+{
+    [self beginWithSetup:setup recursive:YES];
+}
+
+// Shares parser setup and cleanup while allowing root sizing without children.
+- (void)beginWithSetup:(dispatch_block_t __nullable)setup recursive:(BOOL)recursive
 {
     // setup basics to begin with
     _styleSheet = [[IJSVGStyleSheet alloc] init];
@@ -1227,7 +1242,7 @@ static void IJSVGResolvedAttributeValuesDestroy(IJSVGResolvedAttributeValues* va
     IJSVGMarkBuiltInNode(_rootNode, IJSVGNodeTypeSVG);
     _rootNode.clientSize = _rootSize;
     IJSVGNodeDeferredAttributes deferredAttributes = { 0 };
-    [self parseSVGElement:IJSVGXMLRoot(_document) ontoNode:_rootNode parentNode:nil deferredAttributes:&deferredAttributes recursive:YES];
+    [self parseSVGElement:IJSVGXMLRoot(_document) ontoNode:_rootNode parentNode:nil deferredAttributes:&deferredAttributes recursive:recursive];
     IJSVGApplyDeferredAttributes(&deferredAttributes, _rootNode, self, IJSVGXMLRoot(_document));
     [_rootNode postProcess];
     _rootNode.styleAncestors = self.styleAncestors.objectEnumerator.allObjects;
