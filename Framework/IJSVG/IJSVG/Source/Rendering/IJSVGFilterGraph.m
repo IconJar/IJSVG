@@ -8,6 +8,7 @@
 
 #import <IJSVG/IJSVGParser.h>
 #import <IJSVG/IJSVGThreadManager.h>
+#import <IJSVGCancellation.h>
 #import <IJSVGColorMatrixFilterEffect.h>
 #import <IJSVGFilterEffect.h>
 #import <IJSVGFilterGraph.h>
@@ -644,8 +645,12 @@ CGRect IJSVGFilterRegionForNode(IJSVGGraphicsNode* node, IJSVGUnitType units, CG
     return CGRectApplyAffineTransform(primitiveRegion, self.imageTransform);
 }
 
+// Stops between filter stages without interrupting a running system operation.
 - (CIImage*)imageByFilteringSource:(CIImage*)source
 {
+    if (IJSVGCancellationIsCancelled(IJSVGCurrentRenderCancellation)) {
+        return CIImage.emptyImage;
+    }
     IJSVGFilterContext* renderingContext = [self renderingContext];
     CGRect userRegion = [self regionForNode:self.filter units:self.filter.units defaultRegion:CGRectZero];
     CGRect filterRegion = CGRectApplyAffineTransform(userRegion, self.imageTransform);
@@ -669,6 +674,9 @@ CGRect IJSVGFilterRegionForNode(IJSVGGraphicsNode* node, IJSVGUnitType units, CG
 
     CIImage* output = source;
     for (NSUInteger index = 0; index < primitives.count; index++) {
+        if (IJSVGCancellationIsCancelled(IJSVGCurrentRenderCancellation)) {
+            return CIImage.emptyImage;
+        }
         IJSVGFilterPrimitive* primitive = primitives[index];
         @autoreleasepool {
             renderingContext.linearRGB = IJSVGFilterUsesLinearRGB(primitive);

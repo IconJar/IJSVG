@@ -20,6 +20,7 @@
 #import <IJSVGCSSMathExpression.h>
 #import <IJSVGCSSParser.h>
 #import <IJSVGCSSVariables.h>
+#import <IJSVGCancellation.h>
 #import <IJSVGGradientGeometry.h>
 #import <IJSVGGradientStops.h>
 #import <IJSVGInheritedElement.h>
@@ -977,6 +978,8 @@ static void IJSVGResolvedAttributeValuesDestroy(IJSVGResolvedAttributeValues* va
     CFTypeRef* _inheritedElements;
     CFMutableDictionaryRef _selectorNodes;
     CFMutableDictionaryRef _selectorScopes;
+    const atomic_bool* _cancellation;
+    IJSVGCancellationToken* _cancellationToken;
     CFMutableDictionaryRef _inheritedSelectorScopes;
     CFDictionaryRef _selectorScope;
     IJSVGParserGradientCache _gradientCache;
@@ -1108,13 +1111,24 @@ static void IJSVGResolvedAttributeValuesDestroy(IJSVGResolvedAttributeValues* va
     return [self initWithSVGData:data fileURL:aURL error:error];
 }
 
+// Preserves ordinary parsing without a token.
 - (id)initWithSVGData:(NSData*)data fileURL:(NSURL*)aURL error:(NSError**)error
+{
+    return [self initWithSVGData:data fileURL:aURL cancellationToken:nil error:error];
+}
+
+// Retains the token while the XML and graphics tree borrow its atomic flag.
+- (id)initWithSVGData:(NSData*)data fileURL:(NSURL*)aURL cancellationToken:(IJSVGCancellationToken*)token error:(NSError**)error
 {
     if ((self = [super init]) != nil) {
         _fileURL = aURL;
-        _document = IJSVGXMLDocumentCreate(data.bytes, data.length);
+        if (token != nil) {
+            _cancellationToken = token;
+            _cancellation = [token cancellationFlag];
+        }
+        _document = IJSVGXMLDocumentCreateWithCancellation(data.bytes, data.length, _cancellation);
         if (_document == NULL) {
-            [self _handleErrorWithCode:IJSVGErrorParsingFile error:error];
+            [self _handleErrorWithCode:self.isCancelled ? IJSVGErrorCancelled : IJSVGErrorParsingFile error:error];
             return nil;
         }
         if (![self _validateParse:error]) {
@@ -1132,8 +1146,18 @@ static void IJSVGResolvedAttributeValuesDestroy(IJSVGResolvedAttributeValues* va
     return valid;
 }
 
+// Preserves file loading without cancellation for existing callers.
 - (id)initWithFileURL:(NSURL*)aURL error:(NSError**)error
 {
+    return [self initWithFileURL:aURL cancellationToken:nil error:error];
+}
+
+// Checks the token before opening a file or consuming its contents.
+- (id)initWithFileURL:(NSURL*)aURL cancellationToken:(IJSVGCancellationToken*)token error:(NSError**)error
+{
+    if (token.isCancelled) {
+        return [self _handleErrorWithCode:IJSVGErrorCancelled error:error];
+    }
     NSError* anError = nil;
     NSData* data = [NSData dataWithContentsOfURL:aURL options:NSDataReadingMappedIfSafe error:&anError];
 
@@ -1142,7 +1166,7 @@ static void IJSVGResolvedAttributeValuesDestroy(IJSVGResolvedAttributeValues* va
         return [self _handleErrorWithCode:IJSVGErrorReadingFile error:error];
     }
 
-    return [self initWithSVGData:data fileURL:aURL error:error];
+    return [self initWithSVGData:data fileURL:aURL cancellationToken:token error:error];
 }
 
 - (void*)_handleErrorWithCode:(NSUInteger)code error:(NSError**)error
@@ -1164,6 +1188,19 @@ static void IJSVGResolvedAttributeValuesDestroy(IJSVGResolvedAttributeValues* va
     return YES;
 }
 
+// Reads the shared token without changing parser state.
+- (BOOL)isCancelled
+{
+    return IJSVGCancellationIsCancelled(_cancellation);
+}
+
+// Shares the parser owned state with internal definition traversal.
+- (const atomic_bool*)parsingCancellation
+{
+    return _cancellation;
+}
+
+// Returns a complete tree or nil once cancellation has been observed.
 - (IJSVGRootNode*)rootNodeWithSize:(CGSize)size
 {
     __weak IJSVGParser* weakSelf = self;
@@ -1191,6 +1228,11 @@ static void IJSVGResolvedAttributeValuesDestroy(IJSVGResolvedAttributeValues* va
 // Shares parser setup and cleanup while allowing root sizing without children.
 - (void)beginWithSetup:(dispatch_block_t __nullable)setup recursive:(BOOL)recursive
 {
+    if (IJSVGCancellationIsCancelled(_cancellation)) {
+        _rootNode = nil;
+        return;
+    }
+
     // setup basics to begin with
     _styleSheet = [[IJSVGStyleSheet alloc] init];
     IJSVGThreadManager* manager = IJSVGThreadManager.currentManager;
@@ -1243,9 +1285,16 @@ static void IJSVGResolvedAttributeValuesDestroy(IJSVGResolvedAttributeValues* va
     _rootNode.clientSize = _rootSize;
     IJSVGNodeDeferredAttributes deferredAttributes = { 0 };
     [self parseSVGElement:IJSVGXMLRoot(_document) ontoNode:_rootNode parentNode:nil deferredAttributes:&deferredAttributes recursive:recursive];
-    IJSVGApplyDeferredAttributes(&deferredAttributes, _rootNode, self, IJSVGXMLRoot(_document));
-    [_rootNode postProcess];
-    _rootNode.styleAncestors = self.styleAncestors.objectEnumerator.allObjects;
+    if (!IJSVGCancellationIsCancelled(_cancellation)) {
+        IJSVGApplyDeferredAttributes(&deferredAttributes, _rootNode, self, IJSVGXMLRoot(_document));
+    }
+    if (!IJSVGCancellationIsCancelled(_cancellation)) {
+        [_rootNode postProcess];
+        _rootNode.styleAncestors = self.styleAncestors.objectEnumerator.allObjects;
+    }
+    if (IJSVGCancellationIsCancelled(_cancellation)) {
+        _rootNode = nil;
+    }
     self.inlineStyles = nil;
     self.parsedColors = nil;
     IJSVGHexColorCacheDestroy(&_hexColors);
@@ -1288,12 +1337,16 @@ static void IJSVGResolvedAttributeValuesDestroy(IJSVGResolvedAttributeValues* va
     return node;
 }
 
+// Scans definitions with periodic cancellation checks.
 - (void)computeDefsForElement:(IJSVGXMLNode*)element parentNode:(IJSVGGraphicsNode*)parentNode
 {
     if (IJSVGXMLChildCount(element) == 0) {
         return;
     }
     for (IJSVGXMLNode* childElement = IJSVGXMLFirstChild(element); childElement != NULL; childElement = IJSVGXMLNext(childElement)) {
+        if (IJSVGCancellationIsCancelled(_cancellation)) {
+            break;
+        }
         IJSVGNodeType type = IJSVGXMLType(childElement);
         if (type != IJSVGNodeTypeDef) {
             continue;
@@ -1949,14 +2002,21 @@ static void IJSVGResolvedAttributeValuesDestroy(IJSVGResolvedAttributeValues* va
     return marker;
 }
 
+// Stops reference expansion and child construction after cancellation.
 - (IJSVGNode*)parseElement:(IJSVGXMLNode*)element parentNode:(IJSVGGraphicsNode*)node
 {
+    if (IJSVGCancellationIsCancelled(_cancellation)) {
+        return nil;
+    }
     IJSVGNodeType nodeType = IJSVGXMLType(element);
     if (nodeType == IJSVGNodeTypeNotFound) {
         return nil;
     }
 
     [self parseDefElement:element parentNode:node recursive:NO];
+    if (IJSVGCancellationIsCancelled(_cancellation)) {
+        return nil;
+    }
 
     IJSVGNodeDeferredAttributes deferredAttributes = { 0 };
     IJSVGNode* computedNode = nil;
@@ -2082,8 +2142,16 @@ static void IJSVGResolvedAttributeValuesDestroy(IJSVGResolvedAttributeValues* va
             break;
     }
 
+    if (IJSVGCancellationIsCancelled(_cancellation)) {
+        return nil;
+    }
+
     // some nodes require post processing once their tree has been worked out
     IJSVGApplyDeferredAttributes(&deferredAttributes, computedNode, self, element);
+
+    if (IJSVGCancellationIsCancelled(_cancellation)) {
+        return nil;
+    }
 
     // perform any post processing
     [computedNode postProcess];
@@ -2091,6 +2159,7 @@ static void IJSVGResolvedAttributeValuesDestroy(IJSVGResolvedAttributeValues* va
     return computedNode;
 }
 
+// Builds children until complete or cancelled.
 - (void)computeElement:(IJSVGXMLNode*)element parentNode:(IJSVGGraphicsNode*)node
 {
     if (IJSVGXMLChildCount(element) == 0) {
@@ -2100,6 +2169,9 @@ static void IJSVGResolvedAttributeValuesDestroy(IJSVGResolvedAttributeValues* va
     BOOL isSwitch = (node.nodeTraits & IJSVGNodeTypeTraitSwitch) != 0;
     IJSVGXMLNode* selectedChild = isSwitch ? [IJSVGSwitch selectedChildInXML:element preferredLanguages:NSLocale.preferredLanguages] : nil;
     for (IJSVGXMLNode* childNode = IJSVGXMLFirstChild(element); childNode != NULL; childNode = IJSVGXMLNext(childNode)) {
+        if (IJSVGCancellationIsCancelled(_cancellation)) {
+            break;
+        }
         if (IJSVGXMLKind(childNode) != IJSVGXMLNodeKindElement) {
             continue;
         }
@@ -2129,6 +2201,7 @@ static void IJSVGResolvedAttributeValuesDestroy(IJSVGResolvedAttributeValues* va
     return _detachedReferences == NULL || identifier == nil ? NULL : (IJSVGXMLNode*)CFDictionaryGetValue(_detachedReferences, (__bridge CFStringRef)identifier);
 }
 
+// Prepares selector relationships without finishing cancelled traversals.
 - (void)configureSelectorChildrenForElement:(IJSVGXMLNode*)element parent:(IJSVGStyleSheetSelectorRecord*)parent nodes:(CFMutableDictionaryRef)nodes
 {
     parent.selectorHasContent = element->hasSelectorText;
@@ -2143,6 +2216,9 @@ static void IJSVGResolvedAttributeValuesDestroy(IJSVGResolvedAttributeValues* va
     NSUInteger childCount = 0;
     IJSVGStyleSheetSelectorRecord* previous = nil;
     for (IJSVGXMLNode* child = IJSVGXMLFirstChild(element); child != NULL; child = IJSVGXMLNext(child)) {
+        if (IJSVGCancellationIsCancelled(_cancellation)) {
+            break;
+        }
         if (child->kind == IJSVGXMLNodeKindText || child->kind == IJSVGXMLNodeKindCDATA) {
             // Selectors 3/browser :empty semantics: even whitespace text counts.
             parent.selectorHasContent |= child->text.length != 0;
@@ -2163,6 +2239,10 @@ static void IJSVGResolvedAttributeValuesDestroy(IJSVGResolvedAttributeValues* va
         if (typeCounts != NULL) {
             record.typeIndex = ++IJSVGSelectorTypeSlot(typeCounts, capacity, child)->count;
         }
+    }
+    if (IJSVGCancellationIsCancelled(_cancellation)) {
+        free(typeCounts);
+        return;
     }
     for (IJSVGStyleSheetSelectorRecord* record = parent.selectorFirstChild; record != nil; record = record.selectorNextSibling) {
         record.childCount = childCount;
@@ -3064,6 +3144,7 @@ static void IJSVGResolvedAttributeValuesDestroy(IJSVGResolvedAttributeValues* va
     return node;
 }
 
+// Skips root preparation when definition indexing has been cancelled.
 - (void)parseSVGElement:(IJSVGXMLNode*)element ontoNode:(IJSVGRootNode*)node parentNode:(IJSVGGraphicsNode*)parentNode deferredAttributes:(IJSVGNodeDeferredAttributes*)deferredAttributes recursive:(BOOL)recursive
 {
     node.name = nil;
@@ -3074,6 +3155,9 @@ static void IJSVGResolvedAttributeValuesDestroy(IJSVGResolvedAttributeValues* va
     }
 
     [self parseDefElement:element parentNode:node recursive:NO];
+    if (IJSVGCancellationIsCancelled(_cancellation)) {
+        return;
+    }
 
     if (parentNode != nil) {
         node.overflowVisibility = IJSVGOverflowVisibilityHidden;
@@ -3259,9 +3343,13 @@ static void IJSVGResolvedAttributeValuesDestroy(IJSVGResolvedAttributeValues* va
     return node;
 }
 
+// Stops constructing filter primitives after cancellation.
 - (void)parseFilterChildren:(IJSVGXMLNode*)element parentNode:(IJSVGGroup*)node
 {
     for (IJSVGXMLNode* child = IJSVGXMLFirstChild(element); child != NULL; child = IJSVGXMLNext(child)) {
+        if (IJSVGCancellationIsCancelled(_cancellation)) {
+            break;
+        }
         IJSVGNodeType type = IJSVGXMLType(child);
         if ([IJSVGFilterPrimitive type:node.type acceptsChildType:type]) {
             [self parseFilterPrimitiveElement:(IJSVGXMLNode*)child parentNode:node];

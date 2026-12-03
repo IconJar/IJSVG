@@ -9,6 +9,7 @@
 #pragma once
 #import <Foundation/Foundation.h>
 #import <IJSVG/IJSVGNode.h>
+#import <IJSVGCancellation.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -90,6 +91,9 @@ typedef struct {
 // DOCTYPE declarations do not load a DTD. Only bounded, literal internal entities
 // are supported; external, parameter and nested entity references are rejected.
 IJSVGXMLDocument* IJSVGXMLDocumentCreate(const void* bytes, size_t length);
+
+// Abandons partial XML storage through the normal destruction path.
+IJSVGXMLDocument* IJSVGXMLDocumentCreateWithCancellation(const void* bytes, size_t length, const atomic_bool* cancellation);
 void IJSVGXMLDocumentDestroy(IJSVGXMLDocument* document);
 
 // Node traversal and content.

@@ -134,7 +134,15 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable instancetype)initWithFile:(NSString*)file;
 - (nullable instancetype)initWithFile:(NSString*)file error:(NSError* _Nullable* _Nullable)error NS_SWIFT_NAME(init(filePath:));
 - (nullable instancetype)initWithFilePathURL:(NSURL*)aURL;
+
+// Cancels XML and graphics tree construction without returning partial artwork.
+// Uses direct atomic polling during parsing.
+- (nullable instancetype)initWithFilePathURL:(NSURL*)aURL cancellationToken:(IJSVGCancellationToken* _Nullable)token error:(NSError* _Nullable* _Nullable)error NS_SWIFT_NAME(init(contentsOf:cancellationToken:));
+
 - (nullable instancetype)initWithFilePathURL:(NSURL*)aURL error:(NSError* _Nullable* _Nullable)error NS_SWIFT_NAME(init(contentsOf:));
+
+// Returns no image when cancelled and leaves the SVG available for another render.
+- (CGImageRef _Nullable)newCGImageRefWithSize:(CGSize)size flipped:(BOOL)flipped colorSpace:(CGColorSpaceRef)colorSpace cancellationToken:(IJSVGCancellationToken* _Nullable)cancellationToken error:(NSError* _Nullable* _Nullable)error CF_RETURNS_RETAINED NS_SWIFT_NAME(renderCGImage(size:flipped:colorSpace:cancellationToken:));
 
 // Renders using sRGB by default. Output scale defaults to 1 on every platform.
 - (CGImageRef _Nullable)newCGImageRefWithSize:(CGSize)size flipped:(BOOL)flipped error:(NSError* _Nullable* _Nullable)error CF_RETURNS_RETAINED NS_SWIFT_NAME(renderCGImage(size:flipped:));

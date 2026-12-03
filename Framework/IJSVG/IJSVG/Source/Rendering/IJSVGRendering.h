@@ -10,6 +10,15 @@
 
 typedef CGFloat (^IJSVGRenderingBackingScaleFactorHelper)(void);
 
+// A thread safe, one way signal. Create a fresh token for each independent task.
+NS_SWIFT_SENDABLE
+@interface IJSVGCancellationToken : NSObject
+@property (nonatomic, readonly, getter=isCancelled) BOOL cancelled;
+
+// May be called from any thread. Cancellation cannot be reset.
+- (void)cancel;
+@end
+
 typedef NS_ENUM(NSInteger, IJSVGRenderQuality) {
     // High image interpolation and full coverage sampling for nested filters.
     kIJSVGRenderQualityFullResolution,

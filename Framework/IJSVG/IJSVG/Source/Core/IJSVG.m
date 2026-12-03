@@ -10,6 +10,7 @@
 #import <IJSVG/IJSVGExporter.h>
 #import <IJSVG/IJSVGThreadManager.h>
 #import <IJSVG/IJSVGUtils.h>
+#import <IJSVGCancellation.h>
 #import <IJSVGQuartzRenderer+Outlines.h>
 #import <IJSVGQuartzRenderer.h>
 #import <IJSVGTextFontResolver.h>
@@ -131,15 +132,25 @@ static CGImageRef IJSVGRasterImageFailure(NSError** error, NSString* description
     return [self initWithFilePathURL:aURL error:nil];
 }
 
+// Preserves file loading without a cancellation token.
 - (id)initWithFilePathURL:(NSURL*)aURL error:(NSError**)error
+{
+    return [self initWithFilePathURL:aURL cancellationToken:nil error:error];
+}
+
+// Installs only a complete parsed tree and reports cancellation distinctly.
+- (id)initWithFilePathURL:(NSURL*)aURL cancellationToken:(IJSVGCancellationToken*)token error:(NSError**)error
 {
     // create the object
     if ((self = [super init]) != nil) {
         NSError* anError = nil;
 
         // create the group
-        IJSVGParser* parser = [IJSVGParser parserForFileURL:aURL error:&anError];
+        IJSVGParser* parser = [[IJSVGParser alloc] initWithFileURL:aURL cancellationToken:token error:&anError];
         self.parser = parser;
+        if (parser.isCancelled) {
+            anError = [NSError errorWithDomain:IJSVGErrorDomain code:IJSVGErrorCancelled userInfo:nil];
+        }
 
         [self _setupBasicInfoFromGroup];
         [self _setupBasicsFromAnyInitializer];
@@ -546,7 +557,42 @@ static CGImageRef IJSVGRasterImageFailure(NSError** error, NSString* description
     return [self newCGImageRefWithSize:size flipped:flipped colorSpace:IJSVGColor.defaultColorSpace error:error];
 }
 
+// Preserves rendering without a cancellation token.
 - (CGImageRef)newCGImageRefWithSize:(CGSize)size flipped:(BOOL)flipped colorSpace:(CGColorSpaceRef)colorSpace error:(NSError**)error
+{
+    return [self newCGImageRefWithSize:size flipped:flipped colorSpace:colorSpace cancellationToken:nil error:error];
+}
+
+// Keeps cancellation local to this synchronous render and discards partial caches.
+- (CGImageRef)newCGImageRefWithSize:(CGSize)size flipped:(BOOL)flipped colorSpace:(CGColorSpaceRef)colorSpace cancellationToken:(IJSVGCancellationToken*)cancellationToken error:(NSError**)error
+{
+    // Keep the borrowed flag alive even if the caller releases its reference.
+    IJSVGCancellationToken* token __attribute__((objc_precise_lifetime)) = cancellationToken;
+    const atomic_bool* previous = IJSVGCurrentRenderCancellation;
+    IJSVGCurrentRenderCancellation = [token cancellationFlag];
+    @try {
+        CGImageRef image = NULL;
+        if (!IJSVGCancellationIsCancelled(IJSVGCurrentRenderCancellation)) {
+            image = [self renderBitmapWithSize:size flipped:flipped colorSpace:colorSpace error:error];
+        }
+        if (IJSVGCancellationIsCancelled(IJSVGCurrentRenderCancellation)) {
+            if (image != NULL) {
+                CGImageRelease(image);
+            }
+            _quartzRenderer = nil;
+            if (error != NULL) {
+                *error = [NSError errorWithDomain:IJSVGErrorDomain code:IJSVGErrorCancelled userInfo:nil];
+            }
+            return NULL;
+        }
+        return image;
+    } @finally {
+        IJSVGCurrentRenderCancellation = previous;
+    }
+}
+
+// Allocates and releases the bitmap around the synchronous drawing operation.
+- (CGImageRef)renderBitmapWithSize:(CGSize)size flipped:(BOOL)flipped colorSpace:(CGColorSpaceRef)colorSpace error:(NSError**)error
 {
     if (colorSpace == NULL || CGColorSpaceGetModel(colorSpace) != kCGColorSpaceModelRGB) {
         return IJSVGRasterImageFailure(error, @"Raster rendering requires an RGB color space.");
@@ -600,7 +646,7 @@ static CGImageRef IJSVGRasterImageFailure(NSError** error, NSString* description
     [self _drawInRect:rect context:ref error:error];
 
     // create the image from the context
-    CGImageRef imageRef = CGBitmapContextCreateImage(ref);
+    CGImageRef imageRef = IJSVGCancellationIsCancelled(IJSVGCurrentRenderCancellation) ? NULL : CGBitmapContextCreateImage(ref);
 
     // The caller owns colorSpace. The image retains what it needs.
     CGContextRelease(ref);
@@ -687,6 +733,7 @@ static CGImageRef IJSVGRasterImageFailure(NSError** error, NSString* description
 }
 
 // Draws using the current rendering quality and sizing options.
+// Discards cancelled drawing caches, including those of embedded SVG images.
 - (BOOL)_drawInRect:(CGRect)rect context:(CGContextRef)ctx error:(NSError**)error
 {
     if (ctx == NULL) {
@@ -720,6 +767,13 @@ static CGImageRef IJSVGRasterImageFailure(NSError** error, NSString* description
             _quartzRenderer.renderingOptions = _renderingOptions;
         }
         [_quartzRenderer renderNode:_rootNode inContext:ctx viewPort:rect backingScale:backingScale];
+        if (IJSVGCancellationIsCancelled(IJSVGCurrentRenderCancellation)) {
+            _quartzRenderer = nil;
+            if (error != NULL) {
+                *error = [NSError errorWithDomain:IJSVGErrorDomain code:IJSVGErrorCancelled userInfo:nil];
+            }
+            return NO;
+        }
     } @finally {
         CGContextRestoreGState(ctx);
     }

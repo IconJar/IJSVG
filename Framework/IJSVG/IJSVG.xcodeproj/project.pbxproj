@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		F782A5C530C0000100000001 /* IJSVGCancellation.h in Headers */ = {isa = PBXBuildFile; fileRef = F782A5C530C0000100000002 /* IJSVGCancellation.h */; };
 		590C7B86307A8F2700AD5C88 /* IJSVGSwitch.h in Headers */ = {isa = PBXBuildFile; fileRef = 590C7B85307A8F2700AD5C88 /* IJSVGSwitch.h */; };
 		590C7B88307A8F2700AD5C88 /* IJSVGSwitch.m in Sources */ = {isa = PBXBuildFile; fileRef = 590C7B87307A8F2700AD5C88 /* IJSVGSwitch.m */; };
 		5910A9A628427AD600BD1F03 /* IJSVGMask.h in Headers */ = {isa = PBXBuildFile; fileRef = 5910A9A428427AD600BD1F03 /* IJSVGMask.h */; settings = {ATTRIBUTES = (Public, ); }; };
@@ -370,6 +371,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		F782A5C530C0000100000002 /* IJSVGCancellation.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = IJSVGCancellation.h; sourceTree = "<group>"; };
 		590C7B85307A8F2700AD5C88 /* IJSVGSwitch.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = IJSVGSwitch.h; sourceTree = "<group>"; };
 		590C7B87307A8F2700AD5C88 /* IJSVGSwitch.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = IJSVGSwitch.m; sourceTree = "<group>"; };
 		5910A9A428427AD600BD1F03 /* IJSVGMask.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = IJSVGMask.h; sourceTree = "<group>"; };
@@ -1086,6 +1088,7 @@
 				59FC3569306EAC5D0028BEAC /* IJSVGRectPaint.h */,
 				59FC3553306EAC5A0028BEAC /* IJSVGRectPaint.m */,
 				59EB75D323905F7300F5AE63 /* IJSVGRendering.h */,
+				F782A5C530C0000100000002 /* IJSVGCancellation.h */,
 				59EB75D523905F7300F5AE63 /* IJSVGRendering.m */,
 				59FC3545306EAC590028BEAC /* IJSVGRootPaint.h */,
 				59FC3559306EAC5B0028BEAC /* IJSVGRootPaint.m */,
@@ -1269,6 +1272,7 @@
 				59468811307E8075008E2E8A /* IJSVGFilterComponentTransferPrimitive.h in Headers */,
 				59EB75DB23905F7300F5AE63 /* IJSVG.h in Headers */,
 				59EB764423905F7300F5AE63 /* IJSVGRendering.h in Headers */,
+				F782A5C530C0000100000001 /* IJSVGCancellation.h in Headers */,
 				59EB761C23905F7300F5AE63 /* IJSVGGradient.h in Headers */,
 				59EB75EF23905F7300F5AE63 /* IJSVGCommandQuadraticCurve.h in Headers */,
 				59FC3550306EAC5A0028BEAC /* IJSVGImagePaint.h in Headers */,

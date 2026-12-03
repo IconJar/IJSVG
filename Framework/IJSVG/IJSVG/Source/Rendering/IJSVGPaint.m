@@ -10,6 +10,7 @@
 #import <IJSVG/IJSVGMask.h>
 #import <IJSVG/IJSVGText.h>
 #import <IJSVG/IJSVGUtils.h>
+#import <IJSVGCancellation.h>
 #import <IJSVGFilterPaint.h>
 #import <IJSVGGradientPaint.h>
 #import <IJSVGGroupPaint.h>
@@ -403,6 +404,7 @@ IJSVGPaint* IJSVGCreateBuiltInPaint(IJSVGBuiltInPaintKind kind)
 }
 
 /// Renders mask coverage in its declared interpolation space before clipping.
+// Keeps incomplete mask pixels out of the shared mask cache.
 + (void)clipContextWithMask:(IJSVGPaint*)mask toPaint:(IJSVGPaint*)paint inContext:(CGContextRef)ctx drawingBlock:(dispatch_block_t)drawingBlock
 {
     CGFloat scale = MAX(paint.backingScaleFactor, 1.f);
@@ -463,6 +465,9 @@ IJSVGPaint* IJSVGCreateBuiltInPaint(IJSVGBuiltInPaintKind kind)
             CGContextScaleCTM(bitmap, scale, scale);
             CGContextTranslateCTM(bitmap, -bounds.origin.x, -bounds.origin.y);
             [mask renderInContext:bitmap];
+            if (IJSVGCancellationIsCancelled(IJSVGCurrentRenderCancellation)) {
+                return;
+            }
             if (alphaMask) {
                 image = CGBitmapContextCreateImage(bitmap);
             } else {
@@ -474,6 +479,9 @@ IJSVGPaint* IJSVGCreateBuiltInPaint(IJSVGBuiltInPaintKind kind)
                     UInt8* destination = CGBitmapContextGetData(gray);
                     size_t grayStride = CGBitmapContextGetBytesPerRow(gray);
                     for (size_t y = 0; y < height; y++) {
+                        if (IJSVGCancellationIsCancelled(IJSVGCurrentRenderCancellation)) {
+                            break;
+                        }
                         const float* row = (const float*)(source + y * stride);
                         for (size_t x = 0; x < width; x++) {
                             const float* pixel = row + x * 4;
@@ -492,7 +500,7 @@ IJSVGPaint* IJSVGCreateBuiltInPaint(IJSVGBuiltInPaintKind kind)
                             destination[y * grayStride + x] = (UInt8)lrint(fmin(1, fmax(0, coverage)) * 255);
                         }
                     }
-                    image = CGBitmapContextCreateImage(gray);
+                    image = IJSVGCancellationIsCancelled(IJSVGCurrentRenderCancellation) ? NULL : CGBitmapContextCreateImage(gray);
                     stride = grayStride;
                     CGContextRelease(gray);
                 }
@@ -547,11 +555,16 @@ IJSVGPaint* IJSVGCreateBuiltInPaint(IJSVGBuiltInPaintKind kind)
     return rect;
 }
 
+// Checks root and resource entry points before changing graphics state.
 - (void)renderInContext:(CGContextRef)ctx
 {
+    if (IJSVGCancellationIsCancelled(IJSVGCurrentRenderCancellation)) {
+        return;
+    }
     [self renderInContext:ctx applyingPlacement:NO];
 }
 
+// Callers check cancellation before entering the placement scope.
 - (void)renderInContext:(CGContextRef)ctx applyingPlacement:(BOOL)applyingPlacement
 {
     if (_hidden || _opacity == 0.f || (_clipPath != NULL && CGPathIsEmpty(_clipPath)) || ![IJSVGFilterPaint shouldRenderPaintDuringCollection:self]) {
@@ -589,7 +602,7 @@ IJSVGPaint* IJSVGCreateBuiltInPaint(IJSVGBuiltInPaintKind kind)
         // Query after placement and clipping, geometry alone cannot cull effects
         // such as floods and blurs that paint outside their source paths.
         BOOL allocatesEffects = _clipPath != NULL || _maskPaint != nil || _opacity != 1.f || _isolated || _blendingMode != kCGBlendModeNormal || (self.paintTraits & IJSVGPaintTraitFilter) != 0;
-        if (allocatesEffects && CGRectIsEmpty(CGContextGetClipBoundingBox(ctx))) {
+        if (allocatesEffects && (IJSVGCancellationIsCancelled(IJSVGCurrentRenderCancellation) || CGRectIsEmpty(CGContextGetClipBoundingBox(ctx)))) {
             return;
         }
         CGContextSetBlendMode(ctx, _blendingMode);
@@ -634,10 +647,17 @@ IJSVGPaint* IJSVGCreateBuiltInPaint(IJSVGBuiltInPaintKind kind)
     }
 }
 
+// Leaves enclosing graphics and transparency scopes to unwind normally.
 - (void)drawContentsInContext:(CGContextRef)ctx
 {
     [self drawInContext:ctx];
+
+    // Resolve thread storage once per sibling list, not once per child.
+    const atomic_bool* cancellation = IJSVGCurrentRenderCancellation;
     for (IJSVGPaint* child in _children) {
+        if (IJSVGCancellationIsCancelled(cancellation)) {
+            break;
+        }
         [child renderInContext:ctx applyingPlacement:YES];
     }
 }

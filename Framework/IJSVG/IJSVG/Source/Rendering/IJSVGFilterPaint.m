@@ -17,6 +17,7 @@
 #import <IJSVG/IJSVGRadialGradient.h>
 #import <IJSVG/IJSVGRect.h>
 #import <IJSVG/IJSVGThreadManager.h>
+#import <IJSVGCancellation.h>
 #import <IJSVGFilterGraph.h>
 #import <IJSVGFilterPaint.h>
 #import <IJSVGFilterSIMD.h>
@@ -298,6 +299,7 @@ static BOOL IJSVGQuartzFilterBatchEligible(IJSVGPaint* root, NSMutableSet<IJSVGF
     return filters >= 3 && filters <= 128;
 }
 
+// Avoids submitting a batch that has already been abandoned.
 static BOOL IJSVGFilterRenderShadowEntries(NSArray<IJSVGQuartzFilterBatchEntry*>* entries)
 {
     NSMutableArray<IJSVGMetalShadowJob*>* shadows = [[NSMutableArray alloc] init];
@@ -306,7 +308,7 @@ static BOOL IJSVGFilterRenderShadowEntries(NSArray<IJSVGQuartzFilterBatchEntry*>
             [shadows addObject:entry.metalShadow];
         }
     }
-    if (![IJSVGMetalShadowJob renderJobs:shadows]) {
+    if (IJSVGCancellationIsCancelled(IJSVGCurrentRenderCancellation) || ![IJSVGMetalShadowJob renderJobs:shadows]) {
         return NO;
     }
     for (IJSVGQuartzFilterBatchEntry* entry in entries) {
@@ -318,6 +320,7 @@ static BOOL IJSVGFilterRenderShadowEntries(NSArray<IJSVGQuartzFilterBatchEntry*>
     return YES;
 }
 
+// Checks cancellation before submitting blur work to Metal.
 static BOOL IJSVGFilterRenderBlurEntries(NSArray<IJSVGQuartzFilterBatchEntry*>* entries)
 {
     NSMutableArray<IJSVGMetalBlurJob*>* blurs = [[NSMutableArray alloc] init];
@@ -326,7 +329,7 @@ static BOOL IJSVGFilterRenderBlurEntries(NSArray<IJSVGQuartzFilterBatchEntry*>* 
             [blurs addObject:entry.metalBlur];
         }
     }
-    if (![IJSVGMetalBlurRenderer renderJobs:blurs]) {
+    if (IJSVGCancellationIsCancelled(IJSVGCurrentRenderCancellation) || ![IJSVGMetalBlurRenderer renderJobs:blurs]) {
         return NO;
     }
     for (IJSVGQuartzFilterBatchEntry* entry in entries) {
@@ -342,7 +345,7 @@ static BOOL IJSVGFilterRenderBlurEntries(NSArray<IJSVGQuartzFilterBatchEntry*>* 
 static CGImageRef IJSVGFilterNewImageForAtlas(CIImage* atlas, CGSize size)
 {
     CGRect extent = CGRectMake(0, 0, size.width, size.height);
-    if (atlas == nil || !CGRectIntersectsRect(atlas.extent, extent)) {
+    if (IJSVGCancellationIsCancelled(IJSVGCurrentRenderCancellation) || atlas == nil || !CGRectIntersectsRect(atlas.extent, extent)) {
         return NULL;
     }
     __block CGImageRef rendered = NULL;
@@ -352,6 +355,9 @@ static CGImageRef IJSVGFilterNewImageForAtlas(CIImage* atlas, CGSize size)
     // remain concurrent, and the slot is returned before cropping or replay.
     [IJSVGThreadManager performCIOutputBlock:^{
         [IJSVGThreadManager performBlockWithCIContext:^(CIContext* ciContext, BOOL supportsMetalKernels) {
+            if (IJSVGCancellationIsCancelled(IJSVGCurrentRenderCancellation)) {
+                return;
+            }
             rendered = [ciContext createCGImage:atlas fromRect:extent format:kCIFormatRGBA8 colorSpace:colorSpace];
         }];
     }];
@@ -1170,7 +1176,7 @@ static BOOL IJSVGFilterPaintNeedsExtendedColor(IJSVGPaint* root)
     return IJSVGQuartzFilterBatchEligible(root, paints) ? paints.copy : nil;
 }
 
-/// Batches only the supported sRGB intermediate pipeline.
+/// Batches the supported sRGB pipeline and stops before submitting cancelled work.
 + (BOOL)renderBatchedPaints:(NSSet<IJSVGFilterPaint*>*)eligiblePaints inContext:(CGContextRef)context drawingBlock:(void (^)(CGContextRef))drawingBlock
 {
     if (context == NULL || IJSVGFilterUsesWideColor(context) || IJSVGCurrentFilterBatch != nil || eligiblePaints.count == 0) {
@@ -1201,6 +1207,9 @@ static BOOL IJSVGFilterPaintNeedsExtendedColor(IJSVGPaint* root)
         batch.preflighting = YES;
         batch.preflightPaints = [[NSMutableSet alloc] init];
         drawingBlock(scratch);
+        if (IJSVGCancellationIsCancelled(IJSVGCurrentRenderCancellation)) {
+            return YES;
+        }
         if (batch.invalid || batch.preflightPaints.count < 3) {
             return NO;
         }
@@ -1211,6 +1220,9 @@ static BOOL IJSVGFilterPaintNeedsExtendedColor(IJSVGPaint* root)
         // Visit only filter branches and their ancestors during collection.
         // Unfiltered artwork is painted once, during the final replay.
         drawingBlock(scratch);
+        if (IJSVGCancellationIsCancelled(IJSVGCurrentRenderCancellation)) {
+            return YES;
+        }
         if (batch.invalid || batch.orderedEntries.count < 3) {
             return NO;
         }
@@ -1362,8 +1374,13 @@ static BOOL IJSVGFilterPaintNeedsExtendedColor(IJSVGPaint* root)
     return NO;
 }
 
+// Avoids allocating filter surfaces for an abandoned render.
 - (void)drawInContext:(CGContextRef)ctx
 {
+    if (IJSVGCancellationIsCancelled(IJSVGCurrentRenderCancellation)) {
+        return;
+    }
+
     // An unbatched sibling may have its own nested batch. Suspend replay state
     // while rendering it, then restore the completed sibling images.
     IJSVGQuartzFilterBatch* previousBatch = IJSVGCurrentFilterBatch;
@@ -1590,6 +1607,9 @@ static BOOL IJSVGFilterPaintNeedsExtendedColor(IJSVGPaint* root)
 
         // Empty or displaced filter output contributes transparent pixels.
         if (output == nil || !CGRectIntersectsRect(output.extent, outputExtent)) {
+            return;
+        }
+        if (IJSVGCancellationIsCancelled(IJSVGCurrentRenderCancellation)) {
             return;
         }
         CGImageRef image = NULL;

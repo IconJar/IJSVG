@@ -388,7 +388,7 @@ void IJSVGXMLDocumentDestroy(IJSVGXMLDocument* document)
 }
 
 /// Parses compact SVG storage and releases temporary libxml document ownership.
-static IJSVGXMLDocument* IJSVGXMLDocumentParseBytes(const void* bytes, size_t length)
+static IJSVGXMLDocument* IJSVGXMLDocumentParseBytes(const void* bytes, size_t length, const atomic_bool* cancellation)
 {
     if (length > INT_MAX) {
         return NULL;
@@ -432,9 +432,16 @@ static IJSVGXMLDocument* IJSVGXMLDocumentParseBytes(const void* bytes, size_t le
     int status = 0;
     size_t offset = 0;
     while (offset < length && status == 0 && !document->failed) {
+        if (IJSVGCancellationIsCancelled(cancellation)) {
+            document->failed = true;
+            break;
+        }
         int chunk = (int)MIN(length - offset, (size_t)65536);
         status = xmlParseChunk(parser, (const char*)bytes + offset, chunk, 0);
         offset += chunk;
+    }
+    if (IJSVGCancellationIsCancelled(cancellation)) {
+        document->failed = true;
     }
     if (status == 0 && !document->failed) {
         status = xmlParseChunk(parser, NULL, 0, 1);
@@ -459,7 +466,7 @@ static IJSVGXMLDocument* IJSVGXMLDocumentParseBytes(const void* bytes, size_t le
     return document;
 }
 
-static IJSVGXMLDocument* IJSVGXMLDocumentFinalize(IJSVGXMLDocument* document)
+static IJSVGXMLDocument* IJSVGXMLDocumentFinalize(IJSVGXMLDocument* document, const atomic_bool* cancellation)
 {
     document->stringNames = CFDictionaryCreateMutable(NULL, 0, NULL, &kCFTypeDictionaryValueCallBacks);
     if (document->stringNames == NULL) {
@@ -467,6 +474,10 @@ static IJSVGXMLDocument* IJSVGXMLDocumentFinalize(IJSVGXMLDocument* document)
         return NULL;
     }
     for (uint32_t i = 0; i < document->nodeCount; i++) {
+        if ((i & 255) == 0 && IJSVGCancellationIsCancelled(cancellation)) {
+            IJSVGXMLDocumentDestroy(document);
+            return NULL;
+        }
         IJSVGXMLNode* node = document->nodes + i;
         node->document = document;
         node->type = node->kind == IJSVGXMLNodeKindElement && IJSVGXMLNodeUsesSVGNamespace(node) ? IJSVGNodeTypeForBytes(node->name, strlen(node->name)) : IJSVGNodeTypeNotFound;
@@ -475,6 +486,10 @@ static IJSVGXMLDocument* IJSVGXMLDocumentFinalize(IJSVGXMLDocument* document)
         }
     }
     for (uint32_t i = 0; i < document->attributeCount; i++) {
+        if ((i & 255) == 0 && IJSVGCancellationIsCancelled(cancellation)) {
+            IJSVGXMLDocumentDestroy(document);
+            return NULL;
+        }
         IJSVGXMLAttribute* attribute = document->attributes + i;
         attribute->document = document;
         if (attribute->prefix != NULL) {
@@ -493,16 +508,24 @@ static IJSVGXMLDocument* IJSVGXMLDocumentFinalize(IJSVGXMLDocument* document)
     return document;
 }
 
+// Preserves the existing XML entry point without allocating cancellation state.
 IJSVGXMLDocument* IJSVGXMLDocumentCreate(const void* bytes, size_t length)
 {
+    return IJSVGXMLDocumentCreateWithCancellation(bytes, length, NULL);
+}
+
+// Shares XML parsing and cleanup for cancellable and ordinary callers.
+IJSVGXMLDocument* IJSVGXMLDocumentCreateWithCancellation(const void* bytes, size_t length, const atomic_bool* cancellation)
+{
     if (bytes == NULL || length == 0) {
+        IJSVGCancellationIsCancelled(cancellation);
         return NULL;
     }
-    IJSVGXMLDocument* document = IJSVGXMLDocumentParseBytes(bytes, length);
+    IJSVGXMLDocument* document = IJSVGXMLDocumentParseBytes(bytes, length, cancellation);
     if (document == NULL) {
         return NULL;
     }
-    return IJSVGXMLDocumentFinalize(document);
+    return IJSVGXMLDocumentFinalize(document, cancellation);
 }
 
 #pragma mark - Node access

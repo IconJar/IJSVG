@@ -133,6 +133,9 @@ typedef struct {
 
 // Shared services do not decide which attributes an element supports.
 @interface IJSVGParser (NodeParsingServices)
+
+// Borrows cancellation state only during synchronous parsing.
+- (const atomic_bool*)parsingCancellation;
 - (IJSVGStyleSheetStyle*)parsedInlineStyleForValue:(NSString*)value;
 - (void)parsePolyBytes:(const char*)bytes length:(NSUInteger)length intoPath:(IJSVGPath*)path closePath:(BOOL)close;
 - (void)parsePolyPoints:(NSString*)points intoPath:(IJSVGPath*)path closePath:(BOOL)close;

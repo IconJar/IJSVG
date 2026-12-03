@@ -24,6 +24,7 @@
 #import <IJSVG/IJSVGUse.h>
 #import <IJSVG/IJSVGUtils.h>
 #import <IJSVGByteCache.h>
+#import <IJSVGCancellation.h>
 #import <IJSVGColorMatrixFilterEffect.h>
 #import <IJSVGFilterGraph.h>
 #import <IJSVGFilterPaint.h>
@@ -890,8 +891,12 @@ static BOOL IJSVGPathMayIntersectViewBox(CGPathRef path, CGAffineTransform trans
     return !_resolvingMeasurements && node.shouldRender && node.transforms.count == 0 && !node.x.isCalculated && !node.y.isCalculated && node.x.value == 0.f && node.y.value == 0.f && node.opacity.value == 1.f && !node.isolated && node.blendMode == IJSVGBlendModeNormal && node.clipPath == nil && node.mask == nil && node.filters.count == 0 && CGRectIsNull(node.backgroundRect);
 }
 
+// Stops reference expansion before constructing more drawing resources.
 - (IJSVGPaint*)drawablePaintForNode:(IJSVGNode*)source
 {
+    if (IJSVGCancellationIsCancelled(IJSVGCurrentRenderCancellation)) {
+        return nil;
+    }
     if ((source.nodeTraits & IJSVGNodeTypeTraitGraphics) == 0) {
         return nil;
     }
@@ -2489,9 +2494,13 @@ static BOOL IJSVGPathMayIntersectViewBox(CGPathRef path, CGAffineTransform trans
     return paint;
 }
 
+// Stops sibling construction as soon as the shared token is cancelled.
 - (void)appendDrawablePaintsForNodes:(NSArray<IJSVGNode*>*)nodes toArray:(NSMutableArray<IJSVGPaint*>*)paints
 {
     for (IJSVGNode* node in nodes) {
+        if (IJSVGCancellationIsCancelled(IJSVGCurrentRenderCancellation)) {
+            break;
+        }
         if ((IJSVGBuiltInNodeType(node) == IJSVGNodeTypeGroup) && [node.name isEqualToString:@"g"] && [self canOmitContainerPaint:(IJSVGGroup*)node]) {
             [self appendDrawablePaintsForNodes:((IJSVGGroup*)node).children toArray:paints];
             continue;
@@ -3439,6 +3448,7 @@ static BOOL IJSVGPathMayIntersectViewBox(CGPathRef path, CGAffineTransform trans
     return frame;
 }
 
+// Publishes a complete paint tree and unwinds normally when drawing stops.
 - (void)renderNode:(IJSVGRootNode*)rootNode inContext:(CGContextRef)ctx viewPort:(CGRect)viewPort backingScale:(CGFloat)backingScale
 {
     if (ctx == NULL || rootNode == nil || !IJSVGRectIsFinite(viewPort) || CGRectIsEmpty(viewPort)) {
@@ -3472,6 +3482,10 @@ static BOOL IJSVGPathMayIntersectViewBox(CGPathRef path, CGAffineTransform trans
             _textTransform = CGAffineTransformIdentity;
             _textBuildRoot = nil;
         }
+        if (IJSVGCancellationIsCancelled(IJSVGCurrentRenderCancellation)) {
+            _rootPaint = nil;
+            return;
+        }
         _batchableFilters = _buildHasFilters ? [IJSVGFilterPaint batchableFiltersForPaint:_rootPaint] : nil;
 
         // Ordinary filters need no backdrop scan through the complete paint tree.
@@ -3481,6 +3495,9 @@ static BOOL IJSVGPathMayIntersectViewBox(CGPathRef path, CGAffineTransform trans
         _viewportStrokeTransforms = nil;
         _rootNode = rootNode;
         _clientSize = rootNode.clientSize;
+    }
+    if (IJSVGCancellationIsCancelled(IJSVGCurrentRenderCancellation)) {
+        return;
     }
     _rootPaint.frame = frame;
     _rootPaint.backingScaleFactor = backingScale;

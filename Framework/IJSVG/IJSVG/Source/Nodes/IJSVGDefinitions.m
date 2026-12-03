@@ -23,12 +23,17 @@
 
 @implementation IJSVGDefinitions (Parsing)
 
+// Indexes definitions while allowing cancelled traversals to unwind.
 + (void)consumeElement:(IJSVGXMLNode*)element parser:(IJSVGParser*)parser parentNode:(IJSVGGraphicsNode*)parentNode recursive:(BOOL)recursive
 {
     if (IJSVGXMLChildCount(element) == 0) {
         return;
     }
+    const atomic_bool* cancellation = parser.parsingCancellation;
     for (IJSVGXMLNode* childElement = IJSVGXMLFirstChild(element); childElement != NULL; childElement = IJSVGXMLNext(childElement)) {
+        if (IJSVGCancellationIsCancelled(cancellation)) {
+            break;
+        }
         IJSVGNodeType type = IJSVGXMLType(childElement);
 
         // we can exit early, not a node we know of

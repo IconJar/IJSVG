@@ -7,6 +7,44 @@
 //
 
 #import <IJSVG/IJSVGRendering.h>
+#import <IJSVGCancellation.h>
+
+_Thread_local const atomic_bool* IJSVGCurrentRenderCancellation = NULL;
+
+@interface IJSVGCancellationToken () {
+    atomic_bool _cancelled;
+}
+@end
+
+@implementation IJSVGCancellationToken
+
+// Initializes a fresh token without sharing mutable state with another task.
+- (instancetype)init
+{
+    if ((self = [super init]) != nil) {
+        atomic_init(&_cancelled, false);
+    }
+    return self;
+}
+
+// Signals cancellation without waiting for the worker.
+- (void)cancel
+{
+    atomic_store_explicit(&_cancelled, true, memory_order_relaxed);
+}
+
+// Exposes cancellation to callers outside the C traversal loops.
+- (BOOL)isCancelled
+{
+    return IJSVGCancellationIsCancelled(&_cancelled);
+}
+
+// Borrows storage that remains valid while the token is retained.
+- (const atomic_bool*)cancellationFlag
+{
+    return &_cancelled;
+}
+@end
 
 const CGFloat IJSVGDefaultFontSize = 16.f;
 

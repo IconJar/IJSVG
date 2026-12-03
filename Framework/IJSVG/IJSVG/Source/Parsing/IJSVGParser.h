@@ -22,6 +22,7 @@
 #import <IJSVG/IJSVGPath.h>
 #import <IJSVG/IJSVGPattern.h>
 #import <IJSVG/IJSVGRadialGradient.h>
+#import <IJSVG/IJSVGRendering.h>
 #import <IJSVG/IJSVGStop.h>
 #import <IJSVG/IJSVGStyleSheet.h>
 #import <IJSVG/IJSVGTransform.h>
@@ -317,7 +318,14 @@ FOUNDATION_EXPORT NSString* const IJSVGAttributePathLength;
 + (nullable IJSVGParser*)parserForFileURL:(NSURL*)aURL;
 + (nullable IJSVGParser*)parserForFileURL:(NSURL*)aURL error:(NSError* _Nullable* _Nullable)error;
 
-- (IJSVGRootNode*)rootNodeWithSize:(CGSize)size;
+// Cancellation is sticky and partial graphics trees are never returned.
+@property (nonatomic, readonly, getter=isCancelled) BOOL cancelled;
+
+// Polls a shared atomic flag directly during XML and graphics tree construction.
+- (nullable instancetype)initWithSVGData:(NSData*)data fileURL:(NSURL* _Nullable)fileURL cancellationToken:(IJSVGCancellationToken* _Nullable)token error:(NSError* _Nullable* _Nullable)error;
+- (nullable instancetype)initWithFileURL:(NSURL*)aURL cancellationToken:(IJSVGCancellationToken* _Nullable)token error:(NSError* _Nullable* _Nullable)error;
+
+- (nullable IJSVGRootNode*)rootNodeWithSize:(CGSize)size;
 
 @end
 
